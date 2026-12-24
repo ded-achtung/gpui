@@ -1,0 +1,96 @@
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -6762,6 +6762,92 @@ mod tests {
+         }
+     }
+
++    // The first object ID allocated by a Wayland server.
++    const OFFER_ID: u32 = 0xff00_0000;
++
++    fn client_with_offer(mime_type: &str) -> (TestClient, u32) {
++        let mut client = TestClient::connect_with(
++            &[RegistryEvent::Global(6, "wl_data_device_manager", 3)],
++            &[],
++        );
++        let device = client
++            .state()
++            .data_device
++            .as_ref()
++            .expect("a data device")
++            .id()
++            .protocol_id();
++        client.emit(device, wl_data_device::EVT_DATA_OFFER_OPCODE, &[OFFER_ID]);
++        let offer = client.state().data_offers[0].inner.clone();
++        client.send(
++            &offer,
++            wl_data_offer::Event::Offer {
++                mime_type: mime_type.to_owned(),
++            },
++        );
++        (client, device)
++    }
++
++    #[test]
++    fn file_offer_on_the_clipboard_is_not_accepted_as_a_drag() {
++        let (mut client, device) = client_with_offer(FILE_LIST_MIME_TYPE);
++        client.emit(device, wl_data_device::EVT_SELECTION_OPCODE, &[OFFER_ID]);
++        assert_eq!(
++            client.last_request(OFFER_ID, wl_data_offer::REQ_ACCEPT_OPCODE),
++            None
++        );
++    }
++
++    #[test]
++    fn file_offer_is_accepted_with_the_drag_enter_serial() {
++        let (mut client, device) = client_with_offer(FILE_LIST_MIME_TYPE);
++        let window = client.open_window();
++        let surface = window.0.surface().id().protocol_id();
++        client.emit(
++            device,
++            wl_data_device::EVT_ENTER_OPCODE,
++            &[42, surface, 0, 0, OFFER_ID],
++        );
++        let accepts = client.requests(OFFER_ID, wl_data_offer::REQ_ACCEPT_OPCODE);
++        assert_eq!(accepts.len(), 1);
++        assert_eq!(accepts[0][0], 42);
++        assert_eq!(
++            client
++                .requests(OFFER_ID, wl_data_offer::REQ_RECEIVE_OPCODE)
++                .len(),
++            1
++        );
++    }
++
++    #[test]
++    fn file_offer_is_not_requested_from_a_text_drag() {
++        let (mut client, device) = client_with_offer("text/plain");
++        let window = client.open_window();
++        let surface = window.0.surface().id().protocol_id();
++        client.emit(
++            device,
++            wl_data_device::EVT_ENTER_OPCODE,
++            &[42, surface, 0, 0, OFFER_ID],
++        );
++        assert_eq!(
++            client.last_request(OFFER_ID, wl_data_offer::REQ_ACCEPT_OPCODE),
++            None
++        );
++        assert_eq!(
++            client.last_request(OFFER_ID, wl_data_offer::REQ_RECEIVE_OPCODE),
++            None
++        );
++        assert_eq!(
++            client.last_request(OFFER_ID, wl_data_offer::REQ_SET_ACTIONS_OPCODE),
++            None
++        );
++        assert!(
++            client
++                .last_request(OFFER_ID, wl_data_offer::REQ_DESTROY_OPCODE)
++                .is_some()
++        );
++    }
++
+     #[test]
+     fn a_drag_that_ends_late_leaves_the_next_one_alone() {
+         const DATA_DEVICE_MANAGER: RegistryEvent =
